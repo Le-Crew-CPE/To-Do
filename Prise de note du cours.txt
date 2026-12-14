@@ -1,0 +1,12 @@
+# Intro 
+
+Devops --> Mélange entre dev et ops (sys)
+
+Est une méthodologie de travail
+
+Développeur --> CI/CD --> Test de qualité, intégration, non-regression, fonctionnelle etc... --> Interface --> Platforme ()
+
+
+Ansible --> Playbook et déploiement de script --> Déploiement et maintient de l'infra
+Terraform --> Statefull (maintient en mémoire la structure de l'infra) --> Manipulation de l'infra et des services
+
