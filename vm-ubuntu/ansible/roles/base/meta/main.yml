@@ -1,0 +1,11 @@
+---
+galaxy_info:
+  author: Martial Laubier
+  description: Socle commun des VM Ubuntu du groupe (mises à jour, paquets, fuseau horaire).
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+dependencies: []

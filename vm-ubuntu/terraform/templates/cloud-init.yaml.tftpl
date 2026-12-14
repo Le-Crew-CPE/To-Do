@@ -1,0 +1,6 @@
+#cloud-config
+# Premier démarrage uniquement, réduit au minimum : la configuration est faite par Ansible.
+timezone: ${timezone}
+ssh_pwauth: false
+package_update: false
+package_upgrade: false

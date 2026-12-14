@@ -1,0 +1,20 @@
+---
+# Configure les VM créées par OpenTofu. Relançable sans risque : un 2e passage ne change rien.
+- name: Configurer les VM Ubuntu
+  hosts: ubuntu_vms
+  gather_facts: false
+
+  pre_tasks:
+    - name: Attendre que l'agent Incus de la VM réponde
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Attendre la fin du premier démarrage (cloud-init)
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Collecter les informations système
+      ansible.builtin.setup:
+
+  roles:
+    - role: base

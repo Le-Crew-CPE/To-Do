@@ -1,0 +1,6 @@
+---
+# À installer une fois : ansible-galaxy collection install -r requirements.yml
+# (déjà inclus si Ansible a été installé avec le paquet complet « ansible »)
+collections:
+  - name: community.general  # connexion « incus » et module timezone
+    version: ">=9.0.0"

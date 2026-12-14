@@ -1,0 +1,87 @@
+---
+# Vérifie que la VM respecte la consigne et que la configuration Ansible est en place.
+# Ne modifie rien. Les valeurs attendues viennent de l'inventaire généré par OpenTofu.
+- name: Vérifier les VM Ubuntu
+  hosts: ubuntu_vms
+  gather_facts: false
+  vars_files:
+    - roles/base/defaults/main.yml  # même liste de paquets que le rôle : une seule source
+
+  pre_tasks:
+    - name: Attendre que l'agent Incus de la VM réponde (utile juste après un redémarrage)
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Collecter les informations système
+      ansible.builtin.setup:
+
+  tasks:
+    - name: Le système est Ubuntu 24.04 LTS
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Ubuntu"
+          - ansible_facts.distribution_version == "24.04"
+        success_msg: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+        fail_msg: "Système inattendu : {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+
+    - name: Le nombre de vCPU est celui demandé
+      ansible.builtin.assert:
+        that: ansible_facts.processor_vcpus | int == vm_expected_cpu | int
+        success_msg: "{{ ansible_facts.processor_vcpus }} vCPU"
+        fail_msg: "{{ ansible_facts.processor_vcpus }} vCPU au lieu de {{ vm_expected_cpu }}"
+
+    # Référence : la RAM donnée à la VM (lsmem). MemTotal est plus bas (~80 %) car le noyau en garde une partie.
+    - name: Lire la mémoire donnée à la VM
+      ansible.builtin.command: lsmem --bytes --summary=only
+      register: verify_lsmem
+      changed_when: false
+
+    - name: La mémoire est celle demandée
+      vars:
+        memory_bytes: "{{ verify_lsmem.stdout | regex_search('Total online memory:\\s+(\\d+)', '\\1') | first }}"
+        memory_mib: "{{ (memory_bytes | int / 1048576) | int }}"
+      ansible.builtin.assert:
+        that: memory_mib | int == vm_expected_memory_mib | int
+        success_msg: "{{ memory_mib }} MiB donnés à la VM ({{ ansible_facts.memtotal_mb }} MiB visibles par Linux)"
+        fail_msg: "{{ memory_mib }} MiB donnés à la VM au lieu de {{ vm_expected_memory_mib }}"
+
+    - name: Le disque système a la taille demandée
+      vars:
+        root_gib: "{{ ((ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first).size_total / 1024**3) | round(1) }}"
+      ansible.builtin.assert:
+        that:
+          - root_gib | float <= vm_expected_disk_gib | float
+          - root_gib | float >= vm_expected_disk_gib | float * 0.85
+        success_msg: "{{ root_gib }} GiB utilisables pour {{ vm_expected_disk_gib }} GiB demandés"
+        fail_msg: "{{ root_gib }} GiB utilisables pour {{ vm_expected_disk_gib }} GiB demandés"
+
+    - name: Lire le fuseau horaire
+      ansible.builtin.command: timedatectl show --property=Timezone --value
+      register: verify_timezone
+      changed_when: false
+
+    - name: Le fuseau horaire est celui demandé
+      ansible.builtin.assert:
+        that: verify_timezone.stdout == vm_expected_timezone
+        success_msg: "{{ verify_timezone.stdout }}"
+        fail_msg: "{{ verify_timezone.stdout }} au lieu de {{ vm_expected_timezone }}"
+
+    - name: Lire la liste des paquets installés
+      ansible.builtin.package_facts:
+
+    - name: Les paquets de base du rôle sont installés
+      ansible.builtin.assert:
+        that: base_packages | difference(ansible_facts.packages.keys()) | length == 0
+        success_msg: "{{ base_packages | join(', ') }}"
+        fail_msg: "Manquants : {{ base_packages | difference(ansible_facts.packages.keys()) | join(', ') }}"
+
+    - name: Lire l'état des services
+      ansible.builtin.service_facts:
+
+    - name: Les mises à jour de sécurité automatiques sont actives
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['unattended-upgrades.service'].status == 'enabled'
+          - ansible_facts.services['unattended-upgrades.service'].state == 'running'
+        success_msg: unattended-upgrades activé et démarré
+        fail_msg: unattended-upgrades n'est pas actif

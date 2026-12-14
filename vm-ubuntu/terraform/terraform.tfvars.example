@@ -1,0 +1,10 @@
+# Copier ce fichier en terraform.tfvars (non versionné) et y mettre SES valeurs :
+#   cp terraform.tfvars.example terraform.tfvars
+# Seul « owner » est obligatoire ; les autres lignes montrent les valeurs par défaut.
+
+owner = "prenom" # en minuscules : la VM s'appellera vm-prenom
+
+# cpu       = 1          # vCPU (quota groupe : 2 au total)
+# memory    = "1GiB"     # RAM (quota groupe : 3GiB au total)
+# disk_size = "10GiB"    # disque système
+# image     = "images:ubuntu/noble/cloud"

@@ -1,0 +1,13 @@
+---
+# Valeurs modifiables du rôle (surchargeables dans l'inventaire ou avec -e).
+base_timezone: "{{ vm_expected_timezone | default('Europe/Paris') }}"
+
+base_packages:
+  - ca-certificates
+  - curl
+  - htop
+  - vim
+  - unattended-upgrades
+
+# Redémarre la VM si une mise à jour (noyau…) l'exige.
+base_reboot_if_required: true

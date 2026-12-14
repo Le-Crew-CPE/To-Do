@@ -1,0 +1,53 @@
+---
+- name: Mettre à jour les paquets du système
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    upgrade: safe
+
+- name: Installer les paquets de base
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+
+- name: Régler le fuseau horaire
+  community.general.timezone:
+    name: "{{ base_timezone }}"
+
+- name: Activer les mises à jour de sécurité automatiques
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Démarrer le service des mises à jour automatiques
+  ansible.builtin.systemd_service:
+    name: unattended-upgrades
+    enabled: true
+    state: started
+
+- name: Afficher à la connexion que la VM est gérée automatiquement
+  ansible.builtin.copy:
+    dest: /etc/motd
+    content: |
+      {{ inventory_hostname }} : VM gérée par OpenTofu + Ansible (dépôt To-Do, dossier vm-ubuntu/).
+      Toute modification manuelle sera écrasée au prochain déploiement.
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Vérifier si une mise à jour demande un redémarrage
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: base_reboot_flag
+
+- name: Redémarrer la VM si nécessaire
+  ansible.builtin.reboot:
+    reboot_timeout: 600
+  when:
+    - base_reboot_if_required | bool
+    - base_reboot_flag.stat.exists
