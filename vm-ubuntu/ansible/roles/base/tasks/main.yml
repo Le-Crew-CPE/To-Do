@@ -1,14 +1,17 @@
 ---
-- name: Mettre à jour les paquets du système
-  ansible.builtin.apt:
-    update_cache: true
-    cache_valid_time: 3600
-    upgrade: safe
-
 - name: Installer les paquets de base
   ansible.builtin.apt:
     name: "{{ base_packages }}"
     state: present
+    update_cache: true
+    cache_valid_time: 86400
+    lock_timeout: 600  # apt-daily peut tenir le verrou juste après le démarrage
+
+- name: Mettre à jour tous les paquets (à la création de la VM)
+  ansible.builtin.apt:
+    upgrade: safe
+    lock_timeout: 600
+  when: base_upgrade | bool
 
 - name: Régler le fuseau horaire
   community.general.timezone:
@@ -24,11 +27,14 @@
     group: root
     mode: "0644"
 
-- name: Démarrer le service des mises à jour automatiques
+- name: Démarrer les minuteries qui lancent les mises à jour automatiques
   ansible.builtin.systemd_service:
-    name: unattended-upgrades
+    name: "{{ item }}"
     enabled: true
     state: started
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer
 
 - name: Afficher à la connexion que la VM est gérée automatiquement
   ansible.builtin.copy:
@@ -40,14 +46,16 @@
     group: root
     mode: "0644"
 
-- name: Vérifier si une mise à jour demande un redémarrage
+- name: Vérifier si la mise à jour demande un redémarrage
   ansible.builtin.stat:
     path: /var/run/reboot-required
   register: base_reboot_flag
+  when: base_upgrade | bool
 
 - name: Redémarrer la VM si nécessaire
   ansible.builtin.reboot:
     reboot_timeout: 600
   when:
+    - base_upgrade | bool
     - base_reboot_if_required | bool
     - base_reboot_flag.stat.exists

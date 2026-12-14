@@ -1,6 +1,10 @@
 ---
 extends: default
 
+# Collection téléchargée par ansible-galaxy : ce n'est pas notre code.
+ignore: |
+  collections/
+
 rules:
   line-length:
     max: 130

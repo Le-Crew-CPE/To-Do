@@ -2,32 +2,37 @@
 # vm.sh : cycle de vie d'une VM Ubuntu sur l'IaaS Phorge (OpenTofu crée, Ansible configure).
 # Chacun gère SA VM (vm-<prénom>, réglé dans terraform/terraform.tfvars) sans toucher à celles des autres.
 #
-# Usage : ./vm.sh <commande> [--oui] [options OpenTofu]
+# Usage : ./vm.sh                                      menu interactif (tableau de bord)
+#         ./vm.sh <commande> [--oui] [-var nom=valeur]
 #
-#   verifier          outils installés, connexion à l'IaaS, quota du groupe (ne change rien)
-#   plan              montre ce que « deployer » ferait (ne change rien)
-#   deployer          crée la VM, ou applique une modification, puis la configure avec Ansible
-#   configurer        relance seulement Ansible sur la VM
-#   tester            vérifie la VM (consigne, configuration) et que relancer Ansible ne change rien
-#   etat              état, IP et ressources de la VM
-#   redemarrer        redémarre la VM (nécessaire pour appliquer une BAISSE de RAM ou de CPU)
-#   shell             ouvre un terminal root dans la VM
-#   instantane [nom]  crée un instantané (point de retour) de la VM
-#   restaurer <nom>   ramène la VM à un instantané
-#   instantanes       liste les instantanés
-#   supprimer         supprime la VM (et seulement elle)
-#   qualite           contrôle le code (format, validation, tests, lint) sans toucher au serveur
+# Chaque commande affiche en bleu les vraies commandes OpenTofu, Ansible et Incus qu'elle lance.
 #
-# --oui : ne pas demander de confirmation.
-# Les options OpenTofu sont transmises à plan/deployer/supprimer, par exemple :
-#   ./vm.sh plan -var memory=1536MiB
+#   menu                    tableau de bord : état de ma VM, réglages, quota, et toutes les actions
+#   verifier                outils, collection Ansible, connexion à l'IaaS, quota du groupe (ne change rien)
+#   plan                    montre ce que « deployer » ferait (ne change rien)
+#   deployer                crée la VM, ou applique une modification, puis la configure avec Ansible
+#   configurer              relance seulement Ansible (ex. après un échec de la configuration)
+#   tester                  vérifie la VM (consigne, configuration) et que relancer Ansible ne change rien
+#   etat                    état, IP et ressources de la VM
+#   redemarrer              redémarre la VM (nécessaire pour appliquer une BAISSE de RAM ou de CPU)
+#   shell                   ouvre un terminal root dans la VM
+#   instantane [nom]        crée un instantané (point de retour : disque et configuration)
+#   restaurer <nom>         ramène la VM à un instantané
+#   lister-instantanes      liste les instantanés de la VM
+#   supprimer               supprime la VM (et seulement elle)
+#   qualite                 contrôle le code (format, validation, tests, lint) sans toucher au serveur
+#
+# --oui            ne pas demander de confirmation
+# -var nom=valeur  remplace un réglage le temps d'une commande, ex. : ./vm.sh plan -var memory_mib=1536
 #
 # Exemple complet :
-#   cp terraform/terraform.tfvars.example terraform/terraform.tfvars   # puis mettre son prénom
+#   cp terraform/terraform.tfvars.example terraform/terraform.tfvars   # puis y mettre son prénom
 #   ./vm.sh verifier && ./vm.sh deployer && ./vm.sh tester && ./vm.sh supprimer
 
 set -euo pipefail
-cd "$(dirname "$0")"
+unset CDPATH
+cd -- "$(dirname -- "$0")"
+SELF=$(basename -- "$0")
 
 # Sur Mac, la CLI incus range sa configuration (remotes, session SSO) dans ~/Library/Application Support/incus,
 # alors que le provider OpenTofu (v1.2) la cherche dans ~/.config/incus. INCUS_CONF met tout le monde d'accord.
@@ -36,42 +41,95 @@ if [ -z "${INCUS_CONF:-}" ] && [ -f "$HOME/Library/Application Support/incus/con
 fi
 
 TF_DIR=terraform
-TFVARS="$TF_DIR/terraform.tfvars"
 PLAN_FILE=vm.tfplan
 
-if [ -t 1 ]; then VERT=$'\e[32m'; ROUGE=$'\e[31m'; JAUNE=$'\e[33m'; GRAS=$'\e[1m'; RAZ=$'\e[0m'; else VERT='' ROUGE='' JAUNE='' GRAS='' RAZ=''; fi
+if [ -t 1 ]; then VERT=$'\e[32m'; ROUGE=$'\e[31m'; JAUNE=$'\e[33m'; BLEU=$'\e[36m'; GRAS=$'\e[1m'; RAZ=$'\e[0m'; else VERT='' ROUGE='' JAUNE='' BLEU='' GRAS='' RAZ=''; fi
 info()   { printf '\n%s\n' "${GRAS}==> $*${RAZ}"; }
+montrer() { printf '%s\n' "${BLEU}\$ $*${RAZ}" >&2; } # la vraie commande lancée, pour comprendre (et pour l'oral)
 ok()     { printf '%s\n' "${VERT}[ok]${RAZ} $*"; }
 alerte() { printf '%s\n' "${JAUNE}[attention]${RAZ} $*" >&2; }
 echec()  { printf '%s\n' "${ROUGE}[erreur]${RAZ} $*" >&2; exit 1; }
-aide()   { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
+aide()   { sed -n '2,/^$/p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
-OUI=0
-confirmer() { [ "$OUI" = 1 ] && return 0; read -r -p "$1 [o/N] " r; [[ "$r" =~ ^([oO]|[oO][uU][iI]|[yY])$ ]]; }
-
-# Valeur d'une variable de terraform.tfvars, sinon valeur par défaut.
-tfvar() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" "$TFVARS" 2>/dev/null | sed 's/[[:space:]]*$//' | tail -1 | grep . || echo "$2"; }
-
-tf()      { tofu -chdir="$TF_DIR" "$@"; }
-playbook() { (cd ansible && ansible-playbook "$@"); }
-
-charger_reglages() {
-  [ -f "$TFVARS" ] || echec "$TFVARS absent. Le créer : cp $TF_DIR/terraform.tfvars.example $TFVARS, puis y mettre son prénom (owner)."
-  OWNER=$(tfvar owner "")
-  [ -n "$OWNER" ] && [ "$OWNER" != prenom ] || echec "Mettre son prénom dans $TFVARS (ligne owner = \"...\")."
-  REMOTE=$(tfvar incus_remote phorge)
-  PROJECT=$(tfvar incus_project groupe5)
-  VM="vm-$OWNER"
-  [ -d "$TF_DIR/.terraform" ] || tf init -input=false >/dev/null
+confirmer() {
+  [ "$OUI" = 1 ] && return 0
+  local r
+  read -r -p "$1 [o/N] " r
+  [[ "$r" =~ ^([oO]|[oO][uU][iI]|[yY])$ ]]
 }
 
-vm_existe()  { incus info "$REMOTE:$VM" --project "$PROJECT" >/dev/null 2>&1; }
+tf()       { tofu -chdir="$TF_DIR" "$@"; }                         # appels internes (silencieux)
+tfv()      { montrer "tofu -chdir=$TF_DIR $*"; tf "$@"; }               # appels montrés à l'écran
+incusv()   { montrer "incus $*"; incus "$@"; }
+# ANSIBLE_CONFIG et -i explicites : sous WSL, Ansible ignore un ansible.cfg situé dans un dossier ouvert à tous (/mnt/c).
+playbook() {
+  montrer "cd ansible && ansible-playbook -i inventory/hosts.yml $*"
+  (cd ansible && ANSIBLE_CONFIG="$PWD/ansible.cfg" ansible-playbook -i inventory/hosts.yml "$@")
+}
+
+case "$PWD" in
+  /mnt/[a-z]/*) alerte "Dépôt sur un disque Windows (/mnt/…) : le cloner dans ~ sous WSL (droits et fins de ligne)." ;;
+esac
+
+# --- Réglages et connexion ---------------------------------------------------
+REGLAGES_CHARGES=0
+charger_reglages() {
+  [ "$REGLAGES_CHARGES" = 1 ] && return 0
+  if [ ! -f "$TF_DIR/terraform.tfvars" ] && [ -z "${TF_VAR_owner:-}" ] \
+     && ! printf '%s\n' ${TF_VARS_ARGS[@]+"${TF_VARS_ARGS[@]}"} | grep -Eq '(^|-var=)owner='; then
+    echec "Réglages absents : cp $TF_DIR/terraform.tfvars.example $TF_DIR/terraform.tfvars, puis y remplacer « prenom » par son prénom."
+  fi
+  [ -d "$TF_DIR/.terraform" ] || tf init -input=false >/dev/null
+  # Valeurs calculées par OpenTofu lui-même (fichier, -var, TF_VAR_…) : pas de relecture approximative du HCL.
+  local sortie erreurs
+  erreurs=$(mktemp)
+  # shellcheck disable=SC2016 # ${…} est ici une interpolation OpenTofu, pas bash
+  sortie=$(tf console -no-color ${TF_VARS_ARGS[@]+"${TF_VARS_ARGS[@]}"} \
+    <<<'"${local.instance_name} ${var.incus_remote} ${var.incus_project} ${var.image} ${var.cpu} ${var.memory_mib} ${var.disk_gib}"' \
+    2>"$erreurs") || true
+  if grep -q 'Error' "$erreurs"; then
+    cat "$erreurs" >&2; rm -f "$erreurs"
+    echec "Réglage refusé (voir ci-dessus) : corriger terraform/terraform.tfvars."
+  fi
+  rm -f "$erreurs"
+  read -r VM REMOTE PROJECT IMAGE CPU MEMOIRE DISQUE <<<"$(tail -1 <<<"$sortie" | tr -d '"')"
+  [[ "$VM" == vm-* ]] || echec "Impossible de lire les réglages avec OpenTofu."
+  REGLAGES_CHARGES=1
+  session
+}
+
+# Appel AFFICHÉ volontairement : si la session SSO a expiré, la CLI montre ici le lien « URL: … / Code: … » à ouvrir.
+session() {
+  printf '%s' "Connexion à $REMOTE, projet $PROJECT : limite du groupe = " >&2
+  incus project get "$REMOTE:$PROJECT" limits.instances >&2 \
+    || echec "IaaS injoignable ou session refusée. Vérifier : incus remote list, puis incus list $REMOTE: (et ouvrir le lien de connexion s'il s'affiche)."
+}
+
+vm_existe() {
+  local nom
+  nom=$(incus list "$REMOTE:" --project "$PROJECT" -f csv -c n "^${VM}\$") || echec "Impossible d'interroger $REMOTE."
+  [ -n "$nom" ]
+}
+vm_dans_etat() { tf state list 2>/dev/null | grep -qx 'incus_instance.vm'; }
+# Garde-fou des commandes qui visent la VM par son nom : seulement celle créée depuis CE dossier.
+vm_geree() {
+  vm_dans_etat && [ "$(tf output -raw instance_name 2>/dev/null)" = "$VM" ] \
+    || echec "$VM n'est pas gérée par ce dossier (absente de l'état OpenTofu) : commande refusée pour ne pas toucher à la VM d'un autre."
+}
 inventaire() { [ -f ansible/inventory/hosts.yml ] || echec "Pas d'inventaire Ansible : déployer d'abord (./vm.sh deployer)."; }
+
+# Collection Ansible installée dans le projet (version figée dans ansible/requirements.yml), une seule fois.
+preparer_collections() {
+  [ -d ansible/collections/ansible_collections/community/general ] && return 0
+  info "Installation de la collection Ansible community.general dans ansible/collections/ (une seule fois)"
+  (cd ansible && ansible-galaxy collection install --force -r requirements.yml -p collections) \
+    || echec "Installation de community.general impossible (réseau ?)."
+}
 
 # Après un démarrage, l'agent Incus de la VM met quelques secondes à répondre : on l'attend (3 min max).
 attendre_agent() {
   for _ in $(seq 1 60); do
-    incus exec "$REMOTE:$VM" --project "$PROJECT" -- true 2>/dev/null && return 0
+    incus exec "$REMOTE:$VM" --project "$PROJECT" -- true </dev/null 2>/dev/null && return 0
     sleep 3
   done
   echec "$VM ne répond pas après 3 minutes (voir : ./vm.sh etat)."
@@ -79,17 +137,17 @@ attendre_agent() {
 
 quota() {
   info "Quota du projet $PROJECT (LIMIT = maximum du groupe, USAGE = déjà pris)"
-  incus project info "$REMOTE:$PROJECT"
+  incusv project info "$REMOTE:$PROJECT"
   info "VM du groupe"
-  incus list "$REMOTE:" --project "$PROJECT" -c ns4,user.owner:PROPRIETAIRE
+  incusv list "$REMOTE:" --project "$PROJECT" -c ns4,user.owner:PROPRIETAIRE
 }
 
 # Refuse de créer une VM si le groupe a déjà atteint sa limite d'instances.
 verifier_place() {
-  vm_existe && return 0
-  local limite nb
-  limite=$(incus project get "$REMOTE:$PROJECT" limits.instances 2>/dev/null || true)
-  nb=$(incus list "$REMOTE:" --project "$PROJECT" -f csv -c n | grep -c . || true)
+  local limite liste nb
+  limite=$(incus project get "$REMOTE:$PROJECT" limits.instances) || echec "Impossible de lire le quota."
+  liste=$(incus list "$REMOTE:" --project "$PROJECT" -f csv -c n) || echec "Impossible de lister les VM."
+  nb=$(grep -c . <<<"$liste" || true)
   if [ -n "$limite" ] && [ "$nb" -ge "$limite" ]; then
     incus list "$REMOTE:" --project "$PROJECT" -c ns,user.owner:PROPRIETAIRE
     echec "Le groupe a déjà $nb VM sur $limite autorisées : attendre qu'une soit supprimée."
@@ -97,71 +155,84 @@ verifier_place() {
   ok "place disponible : $nb VM sur ${limite:-?} dans le projet $PROJECT"
 }
 
+# --- Commandes ---------------------------------------------------------------
 cmd_verifier() {
   info "Outils"
   local outil
-  for outil in tofu incus ansible-playbook; do
-    command -v "$outil" >/dev/null || echec "$outil n'est pas installé (voir README.md, Prérequis)."
-    ok "$outil : $(command -v "$outil")"
+  for outil in tofu incus ansible-playbook ansible-galaxy; do
+    command -v "$outil" >/dev/null || echec "$outil n'est pas installé (voir README.md, Installation)."
   done
+  ok "OpenTofu $(tofu version | sed -n '1s/^OpenTofu v//p'), Incus $(incus --version), $(ansible-playbook --version 2>/dev/null | head -1)"
+  [ "$(incus --version | cut -d. -f1)" -ge 6 ] || alerte "client incus $(incus --version) ancien : installer une version 6 ou plus (voir README.md)."
+  preparer_collections
+  ok "collection community.general $(sed -n 's/.*version: *"\{0,1\}\([0-9.]*\).*/\1/p' ansible/requirements.yml)"
   charger_reglages
-  info "Connexion à l'IaaS"
-  incus remote list -f csv | grep -q "^${REMOTE}[ ,]" || echec "remote « $REMOTE » absent : incus remote add $REMOTE https://iaas.phorge.fr:443 --auth-type=oidc --project $PROJECT"
   ok "connecté en tant que $(incus info "$REMOTE:" | sed -n 's/^ *auth_user_name: //p')"
-  ok "ma VM sera : $VM"
+  ok "ma VM : $VM"
   quota
 }
 
 cmd_plan() {
   charger_reglages
-  tf plan -input=false "$@"
+  tfv plan -input=false "$@"
 }
 
 cmd_deployer() {
   charger_reglages
-  verifier_place
+  preparer_collections # avant de créer quoi que ce soit : une VM sans configuration occuperait le quota pour rien
+  local nouvelle=0 rc=0 taille=0
+  if ! vm_dans_etat; then
+    if vm_existe; then
+      echec "$VM existe déjà sur l'IaaS mais pas dans l'état OpenTofu de ce dossier (nouveau clone, autre PC, état perdu).
+  Si c'est bien la vôtre, la reprendre sans la recréer :
+    tofu -chdir=terraform import incus_instance.vm '$REMOTE:$PROJECT/$VM,image=$IMAGE'
+  Sinon, choisir un autre owner."
+    fi
+    verifier_place
+    nouvelle=1
+  fi
+  trap 'rm -f "$TF_DIR/$PLAN_FILE"' EXIT
   info "Plan : ce qui va être créé ou modifié"
-  tf plan -input=false -out="$PLAN_FILE" "$@"
-  confirmer "Appliquer ce plan sur l'IaaS ?" || { rm -f "$TF_DIR/$PLAN_FILE"; echo "Annulé : rien n'a été changé."; exit 0; }
-  # Incus ajoute de la RAM ou des vCPU à chaud, mais n'en retire qu'au redémarrage.
-  local taille_modifiee=0
-  tf show -no-color "$PLAN_FILE" | grep -Eq '"limits\.(memory|cpu)" += .* -> ' && taille_modifiee=1
-  info "Création / mise à jour de $VM (OpenTofu)"
-  tf apply -input=false "$PLAN_FILE"
-  rm -f "$TF_DIR/$PLAN_FILE"
-  cmd_configurer
+  tfv plan -input=false -detailed-exitcode -out="$PLAN_FILE" "$@" || rc=$?
+  case "$rc" in
+    0) ok "Rien à changer côté IaaS." ;;
+    2)
+      grep -Eq '"limits\.(memory|cpu)" += .* -> ' <<<"$(tf show -no-color "$PLAN_FILE")" && taille=1
+      confirmer "Appliquer ce plan sur l'IaaS ?" || { echo "Annulé : rien n'a été changé."; exit 0; }
+      info "Création / mise à jour de $VM (OpenTofu)"
+      tfv apply -input=false "$PLAN_FILE"
+      ;;
+    *) echec "Le plan a échoué (voir ci-dessus)." ;;
+  esac
+  # À la création seulement : mise à jour complète des paquets (et redémarrage si le noyau l'exige).
+  if [ "$nouvelle" = 1 ]; then cmd_configurer -e base_upgrade=true; else cmd_configurer; fi
   cmd_etat
-  if [ "$taille_modifiee" = 1 ]; then
+  if [ "$taille" = 1 ]; then
     alerte "CPU ou RAM modifiés : une hausse s'applique tout de suite, une BAISSE seulement au redémarrage (./vm.sh redemarrer)."
   fi
-}
-
-cmd_redemarrer() {
-  charger_reglages
-  vm_existe || echec "$VM n'existe pas."
-  info "Redémarrage de $VM"
-  incus restart "$REMOTE:$VM" --project "$PROJECT"
-  attendre_agent
-  ok "$VM redémarrée et prête"
 }
 
 cmd_configurer() {
   charger_reglages
   inventaire
+  preparer_collections
   info "Configuration de $VM (Ansible)"
-  playbook site.yml
+  playbook site.yml "$@"
 }
 
 cmd_tester() {
   charger_reglages
   inventaire
+  preparer_collections
   info "Vérification de $VM"
   playbook verify.yml
-  info "Idempotence : relancer la configuration ne doit rien changer"
+  info "Idempotence (1/2) : un passage d'Ansible remet la VM en conformité si besoin"
+  playbook site.yml >/dev/null
+  info "Idempotence (2/2) : un nouveau passage ne doit plus rien changer"
   local sortie
   sortie=$(playbook site.yml | tee /dev/stderr)
   grep -Eq "^${VM}[[:space:]]+:.*changed=0[[:space:]]+unreachable=0[[:space:]]+failed=0" <<<"$sortie" \
-    || echec "la 2e exécution d'Ansible a encore changé quelque chose (voir le récapitulatif ci-dessus)."
+    || echec "Le 2e passage d'Ansible a encore changé quelque chose (voir le récapitulatif ci-dessus)."
   ok "Ansible est idempotent (changed=0)"
   ok "Tous les tests sont passés."
 }
@@ -170,81 +241,233 @@ cmd_etat() {
   charger_reglages
   info "État de $VM"
   if vm_existe; then
-    incus list "$REMOTE:" --project "$PROJECT" -c nsL4,limits.cpu:CPU,limits.memory:RAM "^$VM\$"
-    tf output
+    incusv list "$REMOTE:" --project "$PROJECT" -c nsL4,limits.cpu:CPU,limits.memory:RAM "^${VM}\$"
+    if vm_dans_etat; then tfv output; else alerte "$VM n'est pas dans l'état OpenTofu de ce dossier."; fi
   else
     echo "$VM n'existe pas."
   fi
 }
 
+cmd_redemarrer() {
+  charger_reglages
+  vm_geree
+  info "Redémarrage de $VM"
+  incusv restart "$REMOTE:$VM" --project "$PROJECT"
+  attendre_agent
+  ok "$VM redémarrée et prête"
+}
+
 cmd_shell() {
   charger_reglages
-  vm_existe || echec "$VM n'existe pas."
+  vm_geree
+  montrer "incus exec $REMOTE:$VM --project $PROJECT -- bash -l   (exit pour sortir)"
   exec incus exec "$REMOTE:$VM" --project "$PROJECT" -- bash -l
 }
 
 cmd_instantane() {
   charger_reglages
+  vm_geree
   local nom="${1:-avant-$(date +%Y%m%d-%H%M%S)}"
-  incus snapshot create "$REMOTE:$VM" "$nom" --project "$PROJECT"
-  ok "instantané « $nom » créé. Pour y revenir : ./vm.sh restaurer $nom"
+  incusv snapshot create "$REMOTE:$VM" "$nom" --project "$PROJECT"
+  ok "instantané « $nom » créé. Pour y revenir : ./$SELF restaurer $nom"
 }
 
 cmd_restaurer() {
   charger_reglages
-  [ -n "${1:-}" ] || echec "Préciser l'instantané : ./vm.sh restaurer <nom> (liste : ./vm.sh instantanes)"
-  confirmer "Ramener $VM à l'instantané « $1 » (les changements faits depuis seront perdus) ?" || exit 0
-  incus snapshot restore "$REMOTE:$VM" "$1" --project "$PROJECT"
+  vm_geree
+  [ -n "${1:-}" ] || echec "Préciser l'instantané : ./$SELF restaurer <nom> (liste : ./$SELF lister-instantanes)"
+  confirmer "Ramener $VM à l'instantané « $1 » (les changements faits depuis seront perdus) ?" || { echo "Annulé."; exit 0; }
+  incusv snapshot restore "$REMOTE:$VM" "$1" --project "$PROJECT"
   attendre_agent
   ok "$VM ramenée à « $1 »"
+  alerte "La configuration de la VM (CPU, RAM) revient aussi à l'instantané : ./$SELF plan montre l'écart éventuel avec OpenTofu."
 }
 
-cmd_instantanes() {
+cmd_lister_instantanes() {
   charger_reglages
-  incus snapshot list "$REMOTE:$VM" --project "$PROJECT"
+  vm_geree
+  incusv snapshot list "$REMOTE:$VM" --project "$PROJECT"
 }
 
 cmd_supprimer() {
   charger_reglages
+  if ! vm_dans_etat; then
+    if vm_existe; then
+      echec "$VM existe sur l'IaaS mais pas dans l'état OpenTofu de ce dossier : rien n'est supprimé.
+  Si c'est bien la vôtre : incus delete $REMOTE:$VM --project $PROJECT --force"
+    fi
+    ok "Rien à supprimer : aucune VM n'est gérée par ce dossier."
+    return 0
+  fi
+  trap 'rm -f "$TF_DIR/$PLAN_FILE"' EXIT
   info "Suppression de $VM (seulement les ressources de ce dossier)"
-  if [ "$OUI" = 1 ]; then tf destroy -input=false -auto-approve "$@"; else tf destroy -input=false "$@"; fi
+  tfv plan -destroy -input=false -out="$PLAN_FILE" "$@"
+  confirmer "Supprimer définitivement $VM ?" || { echo "Annulé : rien n'a été supprimé."; exit 0; }
+  tfv apply -input=false "$PLAN_FILE"
+  vm_existe && echec "$VM existe encore sur l'IaaS : vérifier avec ./$SELF etat."
   ok "$VM supprimée : sa place est libérée pour le groupe."
   quota
 }
 
+syntaxe_ansible() { (cd ansible && ANSIBLE_CONFIG="$PWD/ansible.cfg" ansible-playbook -i localhost, --syntax-check site.yml verify.yml >/dev/null 2>&1); }
+lint_ansible()    { (cd ansible && ANSIBLE_CONFIG="$PWD/ansible.cfg" ansible-lint --offline --profile production site.yml verify.yml); }
+
 cmd_qualite() {
+  local ko=0
+  verif() {
+    local nom=$1
+    shift
+    if "$@"; then ok "$nom"; else alerte "$nom : ÉCHEC"; ko=$((ko + 1)); fi
+  }
   info "OpenTofu : format, validation, tests (hors ligne)"
-  tofu fmt -check -recursive "$TF_DIR" && ok "format"
   tf init -input=false -backend=false >/dev/null
-  tf validate
-  tf test
+  verif "format (tofu fmt)" tofu fmt -check -recursive "$TF_DIR"
+  verif "validation (tofu validate)" tf validate -no-color
+  verif "tests (tofu test)" tf test -no-color
   info "Ansible : syntaxe et bonnes pratiques"
-  local sortie
-  sortie=$(cd ansible && ansible-playbook -i localhost, --syntax-check site.yml verify.yml 2>&1) || { echo "$sortie"; echec "erreur de syntaxe Ansible"; }
-  ok "syntaxe des playbooks"
+  preparer_collections
+  verif "syntaxe des playbooks" syntaxe_ansible
   if command -v ansible-lint >/dev/null; then
-    # ansible-lint a souvent sa propre installation : on lui montre les collections d'Ansible (community.general).
-    local collections
-    collections=$(ansible-galaxy collection list community.general --format json 2>/dev/null | python3 -c 'import json,sys; print(list(json.load(sys.stdin))[0])' 2>/dev/null || true)
-    (cd ansible && ANSIBLE_COLLECTIONS_PATH="${collections%/ansible_collections}" ansible-lint --offline site.yml verify.yml) && ok "ansible-lint"
+    verif "ansible-lint (profil production)" lint_ansible
   else
     alerte "ansible-lint absent : contrôle sauté"
   fi
-  if command -v yamllint >/dev/null; then yamllint -c ansible/.yamllint ansible && ok "yamllint"; else alerte "yamllint absent : contrôle sauté"; fi
-  if command -v shellcheck >/dev/null; then shellcheck "$0" && ok "shellcheck"; else alerte "shellcheck absent : contrôle sauté"; fi
+  if command -v yamllint >/dev/null; then verif "yamllint" yamllint -c ansible/.yamllint ansible; else alerte "yamllint absent : contrôle sauté"; fi
+  if command -v shellcheck >/dev/null; then verif "shellcheck" shellcheck "$SELF"; else alerte "shellcheck absent : contrôle sauté"; fi
+  [ "$ko" -eq 0 ] || echec "$ko contrôle(s) en échec."
+  ok "Tous les contrôles qualité sont passés."
+}
+
+# --- Menu interactif (tableau de bord) ---------------------------------------
+# Écrit « variable = valeur » dans terraform.tfvars (remplace la ligne si elle existe, sinon l'ajoute).
+regler() {
+  local f="$TF_DIR/terraform.tfvars"
+  if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$f"; then
+    sed -i.bak -E "s|^[[:space:]]*$1[[:space:]]*=.*|$1 = $2|" "$f" && rm -f "$f.bak"
+  else
+    printf '%s = %s\n' "$1" "$2" >>"$f"
+  fi
+}
+
+# printf compte les octets, pas les lettres : on complète à la main pour bien aligner les accents.
+pad() { local t=$1 n=$2; printf '%s%*s' "$t" $((n > ${#t} ? n - ${#t} : 0)) ''; }
+
+tableau_de_bord() {
+  local etat quota instances cpu ram
+  etat=$(incus list "$REMOTE:" --project "$PROJECT" -f csv -c s4 "^${VM}\$" 2>/dev/null | tr ',' ' ') || etat=""
+  quota=$(incus project info "$REMOTE:$PROJECT" -f csv 2>/dev/null) || quota=""
+  instances=$(awk -F, '$1=="INSTANCES" {print $3" VM sur "$2}' <<<"$quota")
+  cpu=$(awk -F, '$1=="CPU" {print $3"/"$2" vCPU"}' <<<"$quota")
+  ram=$(awk -F, '$1=="MEMORY" {print $3"/"$2" de RAM"}' <<<"$quota")
+  local ligne
+  ligne="════════════════════════════════════════════════════════════════════"
+  printf '\n%s\n%s\n%s\n' "${GRAS}$ligne" "  VM Ubuntu sur l'IaaS Phorge · OpenTofu crée, Ansible configure" "$ligne${RAZ}"
+  printf '  %s%s\n' "$(pad "Ma VM" 10)" "$VM : ${etat:-pas déployée}"
+  printf '  %s%s\n' "$(pad "Réglages" 10)" "$CPU vCPU · $MEMOIRE MiB · $DISQUE GiB · $IMAGE"
+  printf '  %s%s\n' "$(pad "Groupe" 10)" "${instances:-?} · ${cpu:-?} · ${ram:-?}"
+  printf '%s\n' "────────────────────────────────────────────────────────────────────"
+  local entrees=(
+    " 1|Vérifier le poste et le quota|./$SELF verifier"
+    " 2|Voir ce qui changerait (plan)|./$SELF plan"
+    " 3|Déployer / appliquer les réglages|./$SELF deployer"
+    " 4|Tester la VM|./$SELF tester"
+    " 5|Modifier CPU / RAM / disque|terraform.tfvars, puis plan"
+    " 6|État détaillé de la VM|./$SELF etat"
+    " 7|Ouvrir un terminal dans la VM|./$SELF shell"
+    " 8|Créer un instantané|./$SELF instantane [nom]"
+    " 9|Restaurer un instantané|./$SELF restaurer <nom>"
+    "10|Redémarrer la VM|./$SELF redemarrer"
+    "11|Supprimer la VM|./$SELF supprimer"
+    "12|Contrôle qualité du code|./$SELF qualite"
+    " q|Quitter|"
+  )
+  local e num libelle commande
+  for e in "${entrees[@]}"; do
+    IFS='|' read -r num libelle commande <<<"$e"
+    printf '  %s) %s%s\n' "$num" "$(pad "$libelle" 38)" "${BLEU}$commande${RAZ}"
+  done
+}
+
+# Lance une action dans un sous-shell : une erreur ou une annulation ramène au menu au lieu de le fermer.
+action() {
+  ("$@") || true
+  read -r -p "${GRAS}Entrée pour revenir au menu…${RAZ} " _ || true
+}
+
+modifier_reglages() {
+  local f="$TF_DIR/terraform.tfvars" v
+  cp "$f" "$f.avant"
+  echo "Entrée seule = garder la valeur actuelle. (Le disque peut grandir, pas rétrécir.)"
+  read -r -p "  vCPU (1 à 2)                [$CPU] : " v && [ -n "$v" ] && regler cpu "$v"
+  read -r -p "  RAM en MiB (512 à 3072)     [$MEMOIRE] : " v && [ -n "$v" ] && regler memory_mib "$v"
+  read -r -p "  Disque en GiB (5 à 30)      [$DISQUE] : " v && [ -n "$v" ] && regler disk_gib "$v"
+  # Valeurs vérifiées par OpenTofu (message d'erreur affiché) ; si refusées, on remet le fichier comme avant.
+  if (REGLAGES_CHARGES=0; charger_reglages >/dev/null 2>/dev/null) || (REGLAGES_CHARGES=0; charger_reglages >/dev/null); then
+    rm -f "$f.avant"
+    REGLAGES_CHARGES=0
+    charger_reglages 2>/dev/null
+    ok "Réglages enregistrés dans $f. Voici ce que « Déployer » appliquerait :"
+    cmd_plan -compact-warnings || true
+  else
+    mv "$f.avant" "$f"
+    alerte "Valeur refusée (voir le message ci-dessus) : réglages remis comme avant."
+  fi
+}
+
+cmd_menu() {
+  [ -t 0 ] || echec "Le menu demande un terminal interactif. Liste des commandes : ./$SELF aide"
+  charger_reglages
+  local choix nom
+  while true; do
+    tableau_de_bord
+    read -r -p "Choix : " choix || break
+    case "$choix" in
+      1) action cmd_verifier ;;
+      2) action cmd_plan -compact-warnings ;;
+      3) action cmd_deployer ;;
+      4) action cmd_tester ;;
+      5) modifier_reglages; read -r -p "Entrée pour revenir au menu… " _ || true ;;
+      6) action cmd_etat ;;
+      7) action cmd_shell ;;
+      8) read -r -p "Nom de l'instantané (Entrée = nom daté) : " nom; action cmd_instantane ${nom:+"$nom"} ;;
+      9) (cmd_lister_instantanes) || true
+         read -r -p "Nom de l'instantané à restaurer (Entrée = annuler) : " nom
+         [ -n "$nom" ] && action cmd_restaurer "$nom" ;;
+      10) action cmd_redemarrer ;;
+      11) action cmd_supprimer ;;
+      12) action cmd_qualite ;;
+      q | Q) break ;;
+      *) ;;
+    esac
+  done
 }
 
 # --- Lecture de la commande et des options ---------------------------------
-COMMANDE="${1:-aide}"
+# Sans argument : le menu dans un terminal, l'aide sinon.
+if [ -t 0 ] && [ -t 1 ]; then COMMANDE="${1:-menu}"; else COMMANDE="${1:-aide}"; fi
 [ $# -gt 0 ] && shift
-ARGS=()
-for a in "$@"; do
-  if [ "$a" = --oui ]; then OUI=1; else ARGS+=("$a"); fi
+OUI=0
+TF_VARS_ARGS=() # -var / -var-file : lus par OpenTofu pour toutes les commandes
+TOFU_ARGS=()    # transmis tels quels à plan, deployer et supprimer
+POS=()          # arguments simples (nom d'instantané)
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --oui) OUI=1 ;;
+    -var | -var-file)
+      [ $# -ge 2 ] || echec "$1 attend une valeur, ex. : $1 memory_mib=1536"
+      TF_VARS_ARGS+=("$1" "$2"); TOFU_ARGS+=("$1" "$2"); shift ;;
+    -var=* | -var-file=*) TF_VARS_ARGS+=("$1"); TOFU_ARGS+=("$1") ;;
+    -*) TOFU_ARGS+=("$1") ;;
+    *) POS+=("$1") ;;
+  esac
+  shift
 done
 
 case "$COMMANDE" in
-  verifier|plan|deployer|configurer|tester|etat|redemarrer|shell|instantane|restaurer|instantanes|supprimer|qualite)
-    "cmd_$COMMANDE" ${ARGS[@]+"${ARGS[@]}"} ;;
-  aide|-h|--help) aide ;;
-  *) aide; echec "commande inconnue : $COMMANDE" ;;
+  plan | deployer | supprimer) "cmd_$COMMANDE" ${TOFU_ARGS[@]+"${TOFU_ARGS[@]}"} ;;
+  instantane | restaurer) "cmd_$COMMANDE" ${POS[@]+"${POS[@]}"} ;;
+  lister-instantanes) cmd_lister_instantanes ;;
+  menu | verifier | configurer | tester | etat | redemarrer | shell | qualite) "cmd_$COMMANDE" ;;
+  aide | -h | --help) aide ;;
+  *) aide; echec "Commande inconnue : $COMMANDE" ;;
 esac

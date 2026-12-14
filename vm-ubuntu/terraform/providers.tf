@@ -1,11 +1,10 @@
 # Aucune adresse ni aucun secret ici : le provider réutilise le remote déjà
-# configuré dans la CLI incus (adresse + connexion SSO), créé une fois avec :
+# configuré dans la CLI incus (adresse + session SSO), créé une fois avec :
 #   incus remote add phorge https://iaas.phorge.fr:443 --auth-type=oidc --project groupe5
 #
-# Le provider lit la configuration de la CLI dans ~/.config/incus (Linux, WSL),
-# ou dans le dossier donné par la variable d'environnement INCUS_CONF :
-#   Mac     : INCUS_CONF="$HOME/Library/Application Support/incus"  (fait automatiquement par vm.sh)
-#   Windows : $env:INCUS_CONF = "$env:APPDATA\incus"
+# Le provider lit la configuration de la CLI dans ~/.config/incus (Linux, WSL)
+# ou dans le dossier donné par INCUS_CONF. Sur Mac, la CLI la range dans
+# ~/Library/Application Support/incus : vm.sh exporte INCUS_CONF tout seul.
 provider "incus" {
   default_remote = var.incus_remote
 

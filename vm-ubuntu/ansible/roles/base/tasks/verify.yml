@@ -1,0 +1,40 @@
+---
+# Contrôles du rôle (appelés par verify.yml) : ne modifient rien.
+- name: Lire le fuseau horaire
+  ansible.builtin.command: timedatectl show --property=Timezone --value
+  register: base_verify_timezone
+  changed_when: false
+
+- name: Le fuseau horaire est celui demandé
+  ansible.builtin.assert:
+    that: base_verify_timezone.stdout == base_timezone
+    success_msg: "{{ base_verify_timezone.stdout }}"
+    fail_msg: "{{ base_verify_timezone.stdout }} au lieu de {{ base_timezone }}"
+
+- name: Lire la liste des paquets installés
+  ansible.builtin.package_facts:
+
+- name: Les paquets de base sont installés
+  ansible.builtin.assert:
+    that: base_packages | difference(ansible_facts.packages.keys()) | length == 0
+    success_msg: "{{ base_packages | join(', ') }}"
+    fail_msg: "Manquants : {{ base_packages | difference(ansible_facts.packages.keys()) | join(', ') }}"
+
+- name: Lire la configuration des mises à jour automatiques
+  ansible.builtin.command: apt-config shell base_uu APT::Periodic::Unattended-Upgrade
+  register: base_verify_uu
+  changed_when: false
+
+- name: Lire l'état de la minuterie des mises à jour automatiques
+  ansible.builtin.systemd_service:
+    name: apt-daily-upgrade.timer
+  check_mode: true  # lecture seule
+  register: base_verify_timer
+
+- name: Les mises à jour de sécurité automatiques sont actives
+  ansible.builtin.assert:
+    that:
+      - base_verify_uu.stdout == "base_uu='1'"
+      - base_verify_timer.status.ActiveState == "active"
+    success_msg: "APT::Periodic::Unattended-Upgrade = 1, minuterie apt-daily-upgrade active"
+    fail_msg: "Inactives : {{ base_verify_uu.stdout }}, minuterie {{ base_verify_timer.status.ActiveState }}"

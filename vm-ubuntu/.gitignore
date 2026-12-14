@@ -4,6 +4,7 @@ terraform/*.tfstate
 terraform/*.tfstate.*
 terraform/*.tfplan
 terraform/terraform.tfvars
-# Généré par OpenTofu à chaque déploiement
+# Ansible : collection installée localement et inventaire généré par OpenTofu
+ansible/collections/
 ansible/inventory/hosts.yml
 *.retry

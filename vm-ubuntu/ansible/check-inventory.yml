@@ -1,0 +1,13 @@
+---
+# Garde-fou commun à site.yml et verify.yml : sans inventaire, Ansible « réussit » sans rien faire.
+- name: Vérifier que l'inventaire contient une VM
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: L'inventaire généré par OpenTofu est chargé
+      ansible.builtin.assert:
+        that: groups['ubuntu_vms'] | default([]) | length > 0
+        fail_msg: >-
+          Aucune VM dans l'inventaire. Déployer d'abord (./vm.sh deployer) et lancer Ansible depuis ansible/
+          (sous WSL : dépôt cloné dans ~, pas dans /mnt/c).
+        quiet: true

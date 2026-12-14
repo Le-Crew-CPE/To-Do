@@ -1,6 +1,7 @@
 ---
-# À installer une fois : ansible-galaxy collection install -r requirements.yml
-# (déjà inclus si Ansible a été installé avec le paquet complet « ansible »)
+# Installée dans ansible/collections/ par vm.sh (ou à la main) :
+#   ansible-galaxy collection install -r requirements.yml -p collections
+# Version figée : celle avec laquelle le projet a été testé.
 collections:
   - name: community.general  # connexion « incus » et module timezone
-    version: ">=9.0.0"
+    version: "14.1.0"

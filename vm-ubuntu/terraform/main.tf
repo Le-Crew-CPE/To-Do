@@ -1,8 +1,8 @@
 locals {
   instance_name = "vm-${var.owner}"
 
-  # Mémoire en MiB, pour que les tests Ansible comparent avec la réalité.
-  memory_mib = endswith(var.memory, "GiB") ? tonumber(trimsuffix(var.memory, "GiB")) * 1024 : tonumber(trimsuffix(var.memory, "MiB"))
+  # Nom de code de la version d'Ubuntu (noble = 24.04 LTS), vérifié par Ansible.
+  ubuntu_release = regex("^images:ubuntu/([a-z]+)", var.image)[0]
 }
 
 resource "incus_instance" "vm" {
@@ -12,13 +12,12 @@ resource "incus_instance" "vm" {
   image       = var.image
   project     = var.incus_project
 
-  # Profil du groupe : carte réseau sur « net » (OVN) et disque sur « remote » (Ceph).
+  # Profil du groupe : carte réseau sur le réseau privé « net », disque sur le stockage « remote ».
   profiles = ["default"]
 
   config = {
-    "limits.cpu"           = tostring(var.cpu)
-    "limits.memory"        = var.memory
-    "cloud-init.user-data" = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", { timezone = var.timezone })
+    "limits.cpu"    = tostring(var.cpu)
+    "limits.memory" = "${var.memory_mib}MiB"
     # Étiquettes libres : qui possède la VM et quel outil la gère.
     "user.owner"      = var.owner
     "user.managed-by" = "opentofu"
@@ -31,7 +30,7 @@ resource "incus_instance" "vm" {
     properties = {
       path = "/"
       pool = var.storage_pool
-      size = var.disk_size
+      size = "${var.disk_gib}GiB"
     }
   }
 
@@ -41,19 +40,34 @@ resource "incus_instance" "vm" {
   }
 }
 
-# Inventaire Ansible généré : une seule source de vérité (ce fichier .tf).
+# Inventaire Ansible généré : les valeurs ne sont écrites qu'une fois, dans les .tf.
 resource "local_file" "ansible_inventory" {
   filename             = "${path.module}/../ansible/inventory/hosts.yml"
   file_permission      = "0644"
   directory_permission = "0755"
-  content = templatefile("${path.module}/templates/inventory.yaml.tftpl", {
-    name       = incus_instance.vm.name
-    remote     = var.incus_remote
-    project    = var.incus_project
-    ipv4       = incus_instance.vm.ipv4_address
-    cpu        = var.cpu
-    memory_mib = local.memory_mib
-    disk_gib   = tonumber(trimsuffix(var.disk_size, "GiB"))
-    timezone   = var.timezone
-  })
+  content = join("\n", [
+    "# Fichier GÉNÉRÉ par OpenTofu (terraform/main.tf) : ne pas modifier à la main.",
+    "# Ansible passe par l'API Incus (comme « incus exec ») : ni SSH ni IP publique nécessaires.",
+    yamlencode({
+      all = {
+        children = {
+          ubuntu_vms = {
+            hosts = {
+              (incus_instance.vm.name) = {
+                ansible_connection         = "community.general.incus"
+                ansible_incus_remote       = var.incus_remote
+                ansible_incus_project      = var.incus_project
+                ansible_python_interpreter = "/usr/bin/python3"
+                base_timezone              = var.timezone
+                vm_expected_cpu            = var.cpu
+                vm_expected_memory_mib     = var.memory_mib
+                vm_expected_disk_gib       = var.disk_gib
+                vm_expected_release        = local.ubuntu_release
+              }
+            }
+          }
+        }
+      }
+    }),
+  ])
 }

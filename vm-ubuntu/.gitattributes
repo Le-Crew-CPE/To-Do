@@ -1,0 +1,2 @@
+# Fins de ligne Unix pour tout le dossier (sinon Git pour Windows casse vm.sh : « bash\r »).
+* text=auto eol=lf

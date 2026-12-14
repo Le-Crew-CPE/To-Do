@@ -1,0 +1,4 @@
+---
+# Configuration ansible-lint : la collection téléchargée dans collections/ n'est pas notre code.
+exclude_paths:
+  - collections/
