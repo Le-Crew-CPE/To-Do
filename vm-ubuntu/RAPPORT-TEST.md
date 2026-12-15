@@ -78,6 +78,22 @@ Ansible affiche `ok=15` : ce nombre compte aussi les tâches qui ne font que lir
    Tout a été corrigé : voir l'historique git.
 3. **Recette du code final (ce rapport)**, sur exactement le code poussé.
 
+## Mise à jour du 15/12/2026
+
+Changements depuis la recette du 14/12 :
+- doc simplifiée : README d'une page, détail dans `docs/` ;
+- `providers.tf` trouve tout seul la connexion Incus sur Mac (`config_dir`) : plus besoin d'`export INCUS_CONF` ;
+- `vm.sh` : bandeaux de fin (✅ / ❌ / ↩️), étapes numérotées, entrée de menu 13 (démonstration du garde-fou).
+
+Vérifications :
+
+| Vérification | Résultat |
+|---|---|
+| `./vm.sh qualite` | ✅ tout au vert : fmt, validate, 9 tests, ansible-lint au profil production, yamllint, shellcheck |
+| Connexion sans `INCUS_CONF`, en lecture seule (source de données `incus_project`) | ✅ le projet « Students, group 5 » est lu |
+| **Commandes simples du README, en vrai, pendant l'oral du 15/12** : `tofu apply`, puis `tofu destroy`, sans `vm.sh` | ✅ `vm-martial` créée (Running, 1024 MiB, nœud `comp-opti-02`), puis supprimée (état vide, aucune VM restante) |
+| Menu 13 (garde-fou) sur la VM d'un camarade | ✅ refus, VM non touchée |
+
 ## État laissé sur l'IaaS
 
 - `vm-martial` est supprimée. Reste uniquement `vm-louis-brunet-lecomte`, qui n'appartient pas à ce test.

@@ -34,12 +34,6 @@ unset CDPATH
 cd -- "$(dirname -- "$0")"
 SELF=$(basename -- "$0")
 
-# Sur Mac, la CLI incus range sa configuration (remotes, session SSO) dans ~/Library/Application Support/incus,
-# alors que le provider OpenTofu (v1.2) la cherche dans ~/.config/incus. INCUS_CONF met tout le monde d'accord.
-if [ -z "${INCUS_CONF:-}" ] && [ -f "$HOME/Library/Application Support/incus/config.yml" ]; then
-  export INCUS_CONF="$HOME/Library/Application Support/incus"
-fi
-
 TF_DIR=terraform
 PLAN_FILE=vm.tfplan
 
@@ -50,6 +44,24 @@ ok()     { printf '%s\n' "${VERT}[ok]${RAZ} $*"; }
 alerte() { printf '%s\n' "${JAUNE}[attention]${RAZ} $*" >&2; }
 echec()  { printf '%s\n' "${ROUGE}[erreur]${RAZ} $*" >&2; exit 1; }
 aide()   { sed -n '2,/^$/p' "$SELF" | sed 's/^# \{0,1\}//'; }
+
+# Bandeau de fin bien visible : vert (terminé), rouge (échec), jaune (annulé / rien à faire).
+bandeau() {
+  local couleur=$1 titre=$2 detail=${3:-}
+  local ligne="════════════════════════════════════════════════════════════════════"
+  printf '\n%s\n' "${couleur}${GRAS}$ligne"
+  printf '  %s\n' "$titre"
+  [ -n "$detail" ] && printf '  %s\n' "$detail"
+  printf '%s\n' "$ligne${RAZ}"
+}
+duree() { local s=$((SECONDS - $1)); if [ "$s" -ge 60 ]; then printf '%d min %02d s' $((s / 60)) $((s % 60)); else printf '%d s' "$s"; fi; }
+# Résumé d'une ligne de la VM : état, CPU, RAM, IP.
+resume_vm() {
+  local l etat ip cpu ram
+  l=$(incus list "$REMOTE:" --project "$PROJECT" -f csv -c s,limits.cpu,limits.memory,4 "^${VM}\$" 2>/dev/null) || l=""
+  IFS=, read -r etat cpu ram ip <<<"$l"
+  printf '%s · %s vCPU · %s de RAM · IP %s' "${etat:-?}" "${cpu:-?}" "${ram:-?}" "${ip%% *}"
+}
 
 confirmer() {
   [ "$OUI" = 1 ] && return 0
@@ -192,23 +204,34 @@ cmd_deployer() {
     nouvelle=1
   fi
   trap 'rm -f "$TF_DIR/$PLAN_FILE"' EXIT
-  info "Plan : ce qui va être créé ou modifié"
+  local debut=$SECONDS
+  info "Étape 1/3 : plan (ce qui va être créé ou modifié)"
   tfv plan -input=false -detailed-exitcode -out="$PLAN_FILE" "$@" || rc=$?
   case "$rc" in
-    0) ok "Rien à changer côté IaaS." ;;
+    0) ok "Rien à changer côté IaaS : la VM correspond déjà au code." ;;
     2)
       grep -Eq '"limits\.(memory|cpu)" += .* -> ' <<<"$(tf show -no-color "$PLAN_FILE")" && taille=1
-      confirmer "Appliquer ce plan sur l'IaaS ?" || { echo "Annulé : rien n'a été changé."; exit 0; }
-      info "Création / mise à jour de $VM (OpenTofu)"
+      if ! confirmer "Appliquer ce plan sur l'IaaS ?"; then
+        bandeau "$JAUNE" "↩️  ANNULÉ : rien n'a été changé sur l'IaaS."
+        exit 0
+      fi
+      info "Étape 2/3 : OpenTofu applique le plan sur l'IaaS"
       tfv apply -input=false "$PLAN_FILE"
       ;;
     *) echec "Le plan a échoué (voir ci-dessus)." ;;
   esac
+  info "Étape 3/3 : Ansible configure la VM"
   # À la création seulement : mise à jour complète des paquets (et redémarrage si le noyau l'exige).
   if [ "$nouvelle" = 1 ]; then cmd_configurer -e base_upgrade=true; else cmd_configurer; fi
-  cmd_etat
   if [ "$taille" = 1 ]; then
     alerte "CPU ou RAM modifiés : une hausse s'applique tout de suite, une BAISSE seulement au redémarrage (./vm.sh redemarrer)."
+  fi
+  if [ "$nouvelle" = 1 ]; then
+    bandeau "$VERT" "✅ TERMINÉ : $VM créée et configurée en $(duree "$debut")" "$(resume_vm)"
+  elif [ "$rc" = 2 ]; then
+    bandeau "$VERT" "✅ TERMINÉ : modifications appliquées à $VM en $(duree "$debut")" "$(resume_vm)"
+  else
+    bandeau "$VERT" "✅ TERMINÉ : rien à changer, $VM est déjà conforme au code" "$(resume_vm)"
   fi
 }
 
@@ -234,7 +257,7 @@ cmd_tester() {
   grep -Eq "^${VM}[[:space:]]+:.*changed=0[[:space:]]+unreachable=0[[:space:]]+failed=0" <<<"$sortie" \
     || echec "Le 2e passage d'Ansible a encore changé quelque chose (voir le récapitulatif ci-dessus)."
   ok "Ansible est idempotent (changed=0)"
-  ok "Tous les tests sont passés."
+  bandeau "$VERT" "✅ TOUS LES TESTS SONT PASSÉS" "$(resume_vm)"
 }
 
 cmd_etat() {
@@ -254,7 +277,7 @@ cmd_redemarrer() {
   info "Redémarrage de $VM"
   incusv restart "$REMOTE:$VM" --project "$PROJECT"
   attendre_agent
-  ok "$VM redémarrée et prête"
+  bandeau "$VERT" "✅ TERMINÉ : $VM redémarrée et prête" "$(resume_vm)"
 }
 
 cmd_shell() {
@@ -302,11 +325,15 @@ cmd_supprimer() {
   trap 'rm -f "$TF_DIR/$PLAN_FILE"' EXIT
   info "Suppression de $VM (seulement les ressources de ce dossier)"
   tfv plan -destroy -input=false -out="$PLAN_FILE" "$@"
-  confirmer "Supprimer définitivement $VM ?" || { echo "Annulé : rien n'a été supprimé."; exit 0; }
+  if ! confirmer "Supprimer définitivement $VM ?"; then
+    bandeau "$JAUNE" "↩️  ANNULÉ : rien n'a été supprimé."
+    exit 0
+  fi
+  local debut=$SECONDS
   tfv apply -input=false "$PLAN_FILE"
   vm_existe && echec "$VM existe encore sur l'IaaS : vérifier avec ./$SELF etat."
-  ok "$VM supprimée : sa place est libérée pour le groupe."
   quota
+  bandeau "$VERT" "✅ TERMINÉ : $VM supprimée en $(duree "$debut"), sa place est rendue au groupe"
 }
 
 syntaxe_ansible() { (cd ansible && ANSIBLE_CONFIG="$PWD/ansible.cfg" ansible-playbook -i localhost, --syntax-check site.yml verify.yml >/dev/null 2>&1); }
@@ -347,6 +374,7 @@ regler() {
   else
     printf '%s = %s\n' "$1" "$2" >>"$f"
   fi
+  tofu fmt "$f" >/dev/null 2>&1 || true # garde le fichier aligné proprement
 }
 
 # printf compte les octets, pas les lettres : on complète à la main pour bien aligner les accents.
@@ -379,6 +407,7 @@ tableau_de_bord() {
     "10|Redémarrer la VM|./$SELF redemarrer"
     "11|Supprimer la VM|./$SELF supprimer"
     "12|Contrôle qualité du code|./$SELF qualite"
+    "13|Garde-fou : agir sur la VM d'un autre|démonstration, ne touche à rien"
     " q|Quitter|"
   )
   local e num libelle commande
@@ -390,7 +419,7 @@ tableau_de_bord() {
 
 # Lance une action dans un sous-shell : une erreur ou une annulation ramène au menu au lieu de le fermer.
 action() {
-  ("$@") || true
+  ("$@") || bandeau "$ROUGE" "❌ ÉCHEC : l'action s'est arrêtée (voir le message en rouge ci-dessus)."
   read -r -p "${GRAS}Entrée pour revenir au menu…${RAZ} " _ || true
 }
 
@@ -411,6 +440,32 @@ modifier_reglages() {
   else
     mv "$f.avant" "$f"
     alerte "Valeur refusée (voir le message ci-dessus) : réglages remis comme avant."
+  fi
+}
+
+# Démonstration du garde-fou : on choisit une VM du groupe et on « tente » de la redémarrer.
+# Ne lance JAMAIS rien : on vérifie seulement si vm.sh l'autoriserait.
+demo_garde_fou() {
+  local lignes nom proprio choix i=0
+  local noms=() proprios=()
+  lignes=$(incus list "$REMOTE:" --project "$PROJECT" -f csv -c n,user.owner) || { alerte "Impossible de lister les VM."; return 0; }
+  [ -n "$lignes" ] || { echo "Aucune VM dans le groupe."; return 0; }
+  info "VM du groupe"
+  while IFS=, read -r nom proprio; do
+    i=$((i + 1))
+    noms+=("$nom")
+    proprios+=("${proprio:-${nom#vm-}}")
+    printf '  %d) %s   (propriétaire : %s)\n' "$i" "$nom" "${proprio:-?}"
+  done <<<"$lignes"
+  read -r -p "Sur quelle VM tenter un redémarrage ? (numéro, Entrée = annuler) : " choix
+  if ! [[ "$choix" =~ ^[0-9]+$ ]] || [ "$choix" -lt 1 ] || [ "$choix" -gt "$i" ]; then echo "Annulé."; return 0; fi
+  nom=${noms[$((choix - 1))]}
+  proprio=${proprios[$((choix - 1))]}
+  montrer "./$SELF redemarrer -var owner=$proprio"
+  if (TF_VARS_ARGS=(-var "owner=$proprio"); REGLAGES_CHARGES=0; charger_reglages >/dev/null 2>&1; vm_geree); then
+    ok "$nom est la vôtre : le redémarrage serait autorisé (démonstration : rien n'a été lancé)."
+  else
+    ok "Garde-fou : commande refusée, $nom n'a pas été touchée."
   fi
 }
 
@@ -436,6 +491,7 @@ cmd_menu() {
       10) action cmd_redemarrer ;;
       11) action cmd_supprimer ;;
       12) action cmd_qualite ;;
+      13) action demo_garde_fou ;;
       q | Q) break ;;
       *) ;;
     esac
