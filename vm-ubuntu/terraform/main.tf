@@ -35,6 +35,14 @@ resource "incus_instance" "vm" {
     }
   }
 
+  device {
+    name = "eth1"
+    type = "nic"
+    properties = {
+      network = incus_network.mon_reseau.name
+    }
+  }
+
   # Rend la main seulement quand le premier démarrage (cloud-init) est fini.
   wait_for {
     type = "cloud-init"
@@ -56,4 +64,17 @@ resource "local_file" "ansible_inventory" {
     disk_gib   = tonumber(trimsuffix(var.disk_size, "GiB"))
     timezone   = var.timezone
   })
+
+}
+
+resource "incus_network" "mon_reseau" {
+  name        = "net2"
+  description = "Réseau créé via OpenTofu"
+  type        = "bridge"
+
+  config = {
+    "ipv4.address" = "10.217.68.1/24"
+    "ipv4.nat"     = "true"
+    "ipv6.address" = "none"
+  }
 }
