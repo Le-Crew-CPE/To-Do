@@ -16,9 +16,9 @@ output "status" {
 output "resources" {
   description = "Ressources réservées sur le quota du groupe."
   value = {
-    cpu    = var.cpu
-    memory = var.memory
-    disk   = var.disk_size
+    cpu        = var.cpu
+    memory_mib = var.memory_mib
+    disk_gib   = var.disk_gib
   }
 }
 

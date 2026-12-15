@@ -1,5 +1,8 @@
 ---
 # Configure les VM créées par OpenTofu. Relançable sans risque : un 2e passage ne change rien.
+- name: Garde-fou inventaire
+  ansible.builtin.import_playbook: check-inventory.yml
+
 - name: Configurer les VM Ubuntu
   hosts: ubuntu_vms
   gather_facts: false
@@ -11,7 +14,9 @@
 
     - name: Attendre la fin du premier démarrage (cloud-init)
       ansible.builtin.command: cloud-init status --wait
+      register: site_cloud_init
       changed_when: false
+      failed_when: site_cloud_init.rc not in [0, 2]  # 2 = terminé avec de simples avertissements
 
     - name: Collecter les informations système
       ansible.builtin.setup:

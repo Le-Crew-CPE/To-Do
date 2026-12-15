@@ -1,11 +1,12 @@
 ---
-# Vérifie que la VM respecte la consigne et que la configuration Ansible est en place.
-# Ne modifie rien. Les valeurs attendues viennent de l'inventaire généré par OpenTofu.
+# Vérifie que la VM respecte la consigne et que la configuration Ansible est en place. Ne modifie rien.
+# Les valeurs attendues viennent de l'inventaire généré par OpenTofu.
+- name: Garde-fou inventaire
+  ansible.builtin.import_playbook: check-inventory.yml
+
 - name: Vérifier les VM Ubuntu
   hosts: ubuntu_vms
   gather_facts: false
-  vars_files:
-    - roles/base/defaults/main.yml  # même liste de paquets que le rôle : une seule source
 
   pre_tasks:
     - name: Attendre que l'agent Incus de la VM réponde (utile juste après un redémarrage)
@@ -16,13 +17,13 @@
       ansible.builtin.setup:
 
   tasks:
-    - name: Le système est Ubuntu 24.04 LTS
+    - name: Le système est la version d'Ubuntu demandée
       ansible.builtin.assert:
         that:
           - ansible_facts.distribution == "Ubuntu"
-          - ansible_facts.distribution_version == "24.04"
-        success_msg: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
-        fail_msg: "Système inattendu : {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          - ansible_facts.distribution_release == vm_expected_release
+        success_msg: "Ubuntu {{ ansible_facts.distribution_version }} ({{ ansible_facts.distribution_release }})"
+        fail_msg: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_release }}, attendu : {{ vm_expected_release }}"
 
     - name: Le nombre de vCPU est celui demandé
       ansible.builtin.assert:
@@ -55,33 +56,7 @@
         success_msg: "{{ root_gib }} GiB utilisables pour {{ vm_expected_disk_gib }} GiB demandés"
         fail_msg: "{{ root_gib }} GiB utilisables pour {{ vm_expected_disk_gib }} GiB demandés"
 
-    - name: Lire le fuseau horaire
-      ansible.builtin.command: timedatectl show --property=Timezone --value
-      register: verify_timezone
-      changed_when: false
-
-    - name: Le fuseau horaire est celui demandé
-      ansible.builtin.assert:
-        that: verify_timezone.stdout == vm_expected_timezone
-        success_msg: "{{ verify_timezone.stdout }}"
-        fail_msg: "{{ verify_timezone.stdout }} au lieu de {{ vm_expected_timezone }}"
-
-    - name: Lire la liste des paquets installés
-      ansible.builtin.package_facts:
-
-    - name: Les paquets de base du rôle sont installés
-      ansible.builtin.assert:
-        that: base_packages | difference(ansible_facts.packages.keys()) | length == 0
-        success_msg: "{{ base_packages | join(', ') }}"
-        fail_msg: "Manquants : {{ base_packages | difference(ansible_facts.packages.keys()) | join(', ') }}"
-
-    - name: Lire l'état des services
-      ansible.builtin.service_facts:
-
-    - name: Les mises à jour de sécurité automatiques sont actives
-      ansible.builtin.assert:
-        that:
-          - ansible_facts.services['unattended-upgrades.service'].status == 'enabled'
-          - ansible_facts.services['unattended-upgrades.service'].state == 'running'
-        success_msg: unattended-upgrades activé et démarré
-        fail_msg: unattended-upgrades n'est pas actif
+    - name: Contrôles du rôle base (fuseau horaire, paquets, mises à jour automatiques)
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: verify

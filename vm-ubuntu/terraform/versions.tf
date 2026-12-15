@@ -6,7 +6,7 @@ terraform {
     # Pilote l'API Incus de l'IaaS Phorge.
     incus = {
       source  = "lxc/incus"
-      version = "~> 1.2"
+      version = "~> 1.2.1"
     }
     # Écrit l'inventaire Ansible à partir de ce qui a été créé.
     local = {

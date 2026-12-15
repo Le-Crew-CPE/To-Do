@@ -35,46 +35,51 @@ resource "incus_instance" "vm" {
     }
   }
 
-  device {
-    name = "eth1"
-    type = "nic"
-    properties = {
-      network = incus_network.mon_reseau.name
-    }
-  }
-
   # Rend la main seulement quand le premier démarrage (cloud-init) est fini.
   wait_for {
     type = "cloud-init"
   }
 }
 
-# Inventaire Ansible généré : une seule source de vérité (ce fichier .tf).
+# Inventaire Ansible généré : les valeurs ne sont écrites qu'une fois, dans les .tf.
 resource "local_file" "ansible_inventory" {
   filename             = "${path.module}/../ansible/inventory/hosts.yml"
   file_permission      = "0644"
   directory_permission = "0755"
-  content = templatefile("${path.module}/templates/inventory.yaml.tftpl", {
-    name       = incus_instance.vm.name
-    remote     = var.incus_remote
-    project    = var.incus_project
-    ipv4       = incus_instance.vm.ipv4_address
-    cpu        = var.cpu
-    memory_mib = local.memory_mib
-    disk_gib   = tonumber(trimsuffix(var.disk_size, "GiB"))
-    timezone   = var.timezone
-  })
-
-}
-
-resource "incus_network" "mon_reseau" {
-  name        = "net2"
-  description = "Réseau créé via OpenTofu"
-  type        = "bridge"
-
-  config = {
-    "ipv4.address" = "10.217.68.1/24"
-    "ipv4.nat"     = "true"
-    "ipv6.address" = "none"
+  content = join("\n", [
+    "# Fichier GÉNÉRÉ par OpenTofu (terraform/main.tf) : ne pas modifier à la main.",
+    "# Ansible passe par l'API Incus (comme « incus exec ») : ni SSH ni IP publique nécessaires.",
+    yamlencode({
+      all = {
+        children = {
+          ubuntu_vms = {
+            hosts = {
+              (incus_instance.vm.name) = {
+                ansible_connection         = "community.general.incus"
+                ansible_incus_remote       = var.incus_remote
+                ansible_incus_project      = var.incus_project
+                ansible_python_interpreter = "/usr/bin/python3"
+                base_timezone              = var.timezone
+                vm_expected_cpu            = var.cpu
+                vm_expected_memory_mib     = var.memory_mib
+                vm_expected_disk_gib       = var.disk_gib
+                vm_expected_release        = local.ubuntu_release
+              }
+            }
+          }
+        }
+      }
+    }),
+  ])
   }
+  resource "incus_network" "mon_reseau" {
+    name        = "net2"
+    description = "Réseau créé via OpenTofu"
+    type        = "bridge"
+
+    config = {
+      "ipv4.address" = "10.217.68.1/24"
+      "ipv4.nat"     = "true"
+      "ipv6.address" = "none"
+    }
 }

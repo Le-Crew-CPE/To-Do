@@ -1,6 +1,6 @@
 ---
 # Valeurs modifiables du rôle (surchargeables dans l'inventaire ou avec -e).
-base_timezone: "{{ vm_expected_timezone | default('Europe/Paris') }}"
+base_timezone: Europe/Paris
 
 base_packages:
   - ca-certificates
@@ -9,5 +9,10 @@ base_packages:
   - vim
   - unattended-upgrades
 
-# Redémarre la VM si une mise à jour (noyau…) l'exige.
+# Mise à jour complète des paquets. vm.sh la demande à la création de la VM (-e base_upgrade=true).
+# Désactivée sinon : un 2e passage reste sans changement même si Ubuntu publie des mises à jour entre-temps
+# (les mises à jour de sécurité, elles, sont appliquées chaque jour par unattended-upgrades).
+base_upgrade: false
+
+# Redémarre la VM si la mise à jour complète l'exige (nouveau noyau…).
 base_reboot_if_required: true
