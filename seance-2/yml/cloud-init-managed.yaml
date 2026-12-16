@@ -1,0 +1,38 @@
+#cloud-config
+# VM gérée par Ansible : serveur SSH actif sur le port 22,
+# accès par clé uniquement (clé admin + clé du serveur Ansible).
+hostname: ${hostname}
+
+package_update: true
+packages:
+  - openssh-server   # absent des images minimales Incus
+  - python3          # requis par Ansible sur la machine cible
+  - sudo
+
+disable_root: true
+
+users:
+  - name: admin
+    groups: sudo
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL   # Ansible "become" sans mot de passe
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${admin_ssh_key}        # votre clé personnelle
+      - ${ansible_public_key}   # clé publique du serveur Ansible
+
+write_files:
+  # Durcissement de sshd, chargé en plus de la config par défaut
+  - path: /etc/ssh/sshd_config.d/10-ansible.conf
+    permissions: "0644"
+    content: |
+      Port 22
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PubkeyAuthentication yes
+      AllowUsers admin
+
+runcmd:
+  - systemctl enable --now ssh
+  - systemctl restart ssh

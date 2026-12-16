@@ -1,0 +1,47 @@
+#cloud-config
+hostname: ${hostname}
+
+package_update: true
+packages:
+  - ansible        # Debian package: ansible-core + common collections (incl. community.docker)
+  - git
+  - python3
+  - sshpass
+
+users:
+  - name: admin
+    groups: sudo
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - ${admin_ssh_key}
+
+# "defer: true" = written at the end of boot, once the admin user exists
+write_files:
+  # Private key used by Ansible to connect to the managed servers
+  - path: /home/admin/.ssh/id_ed25519
+    owner: admin:admin
+    permissions: "0600"
+    encoding: b64
+    content: ${ansible_private_key_b64}
+    defer: true
+
+  - path: /home/admin/ansible/ansible.cfg
+    owner: admin:admin
+    defer: true
+    content: |
+      [defaults]
+      inventory = inventory.ini
+      remote_user = admin
+      private_key_file = ~/.ssh/id_ed25519
+      host_key_checking = False
+
+  - path: /home/admin/ansible/inventory.ini
+    owner: admin:admin
+    defer: true
+    content: |
+      [docker]
+      ${docker_host}
+
+runcmd:
+  - chown -R admin:admin /home/admin

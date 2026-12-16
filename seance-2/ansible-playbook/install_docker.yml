@@ -1,0 +1,107 @@
+---
+# Installs Docker Engine (official Docker repository) on the hosts in the
+# "docker_hosts" group. Works on Debian/Ubuntu and RHEL/Rocky/Alma/CentOS/Fedora.
+#
+# Usage:
+#   ansible-playbook -i inventory.ini install_docker.yml -K
+
+- name: Install Docker Engine
+  hosts: docker
+  become: true
+
+  vars:
+    # Users that should run docker without sudo, e.g. ["ubuntu", "deploy"]
+    docker_users: []
+
+    docker_packages:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+
+    # Maps Ansible's architecture names to Debian's
+    docker_apt_arch_map:
+      x86_64: amd64
+      aarch64: arm64
+      armv7l: armhf
+
+    # Which Docker RPM repo to use on the RedHat family
+    docker_rpm_repo: >-
+      {{ 'fedora' if ansible_distribution == 'Fedora'
+         else ('rhel' if ansible_distribution == 'RedHat' else 'centos') }}
+
+  tasks:
+    # ---------------------------------------------------------------- Debian / Ubuntu
+    - name: Install Docker on Debian / Ubuntu
+      when: ansible_os_family == "Debian"
+      block:
+        - name: Install prerequisites
+          ansible.builtin.apt:
+            name:
+              - ca-certificates
+              - curl
+              - python3-debian   # needed by deb822_repository
+            state: present
+            update_cache: true
+
+        - name: Add Docker's apt repository (with its GPG key)
+          ansible.builtin.deb822_repository:
+            name: docker
+            types: deb
+            uris: "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
+            suites: "{{ ansible_distribution_release }}"
+            components: stable
+            architectures: "{{ docker_apt_arch_map[ansible_architecture] | default('amd64') }}"
+            signed_by: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+            state: present
+
+        - name: Install Docker packages
+          ansible.builtin.apt:
+            name: "{{ docker_packages }}"
+            state: present
+            update_cache: true
+
+    # ---------------------------------------------------------------- RHEL family
+    - name: Install Docker on RHEL / Rocky / Alma / CentOS / Fedora
+      when: ansible_os_family == "RedHat"
+      block:
+        - name: Import Docker's GPG key
+          ansible.builtin.rpm_key:
+            key: "https://download.docker.com/linux/{{ docker_rpm_repo }}/gpg"
+            state: present
+
+        - name: Add Docker's dnf repository
+          ansible.builtin.get_url:
+            url: "https://download.docker.com/linux/{{ docker_rpm_repo }}/docker-ce.repo"
+            dest: /etc/yum.repos.d/docker-ce.repo
+            mode: "0644"
+
+        - name: Install Docker packages
+          ansible.builtin.dnf:
+            name: "{{ docker_packages }}"
+            state: present
+            allowerasing: true   # replaces podman/runc if they conflict
+
+    # ---------------------------------------------------------------- Common
+    - name: Start Docker and enable it at boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add users to the docker group
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: docker
+        append: true
+      loop: "{{ docker_users }}"
+
+    - name: Check the installed Docker version
+      ansible.builtin.command: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Show the Docker version
+      ansible.builtin.debug:
+        msg: "{{ docker_version.stdout }}"
