@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="TerraformProjectSettings">
+    <option name="ignoredTemplateCandidatePaths">
+      <set>
+        <option value="file://$PROJECT_DIR$/seance-2/yml/cloud-init-ansible.yaml" />
+        <option value="file://$PROJECT_DIR$/seance-3/cloud-init-ansible.yaml" />
+        <option value="file://$PROJECT_DIR$/seance-3/cloud-init-kubernetes.yaml" />
+        <option value="file://$PROJECT_DIR$/seance-3/yml/cloud-init-kubernetes.yaml" />
+      </set>
+    </option>
+  </component>
+</project>

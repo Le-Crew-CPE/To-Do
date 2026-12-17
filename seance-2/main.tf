@@ -10,7 +10,7 @@ locals {
   vms = {
     "ansible-server" = {
       description = "Ansible control node"
-      user_data = templatefile("${path.module}/yml/cloud-init-ansible.yaml", {
+      user_data = templatefile("cloud-init-kubernetes.yaml", {
         hostname                = "ansible-server"
         ansible_private_key_b64 = base64encode(tls_private_key.ansible.private_key_openssh)
         docker_host             = "docker-server.incus"

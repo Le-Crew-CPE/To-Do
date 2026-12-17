@@ -1,0 +1,9 @@
+#cloud-config
+hostname: ${hostname}
+
+package_update: true
+packages:
+  - curl
+
+runcmd:
+  - [sh, -c, "curl -sfL https://get.k3s.io | sh -"]

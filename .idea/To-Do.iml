@@ -2,6 +2,8 @@
 <module type="WEB_MODULE" version="4">
   <component name="NewModuleRootManager">
     <content url="file://$MODULE_DIR$">
+      <excludeFolder url="file://$MODULE_DIR$/seance-2/.terraform" />
+      <excludeFolder url="file://$MODULE_DIR$/seance-3/.terraform" />
       <excludeFolder url="file://$MODULE_DIR$/vm-ubuntu/terraform/.terraform" />
     </content>
     <orderEntry type="inheritedJdk" />
